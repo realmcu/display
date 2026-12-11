@@ -1,0 +1,40 @@
+# ============================================================================
+# Partial Doxyfile - Submodule Configuration
+# ============================================================================
+# Description:
+#   1. This file is loaded via the @INCLUDE directive in the main doxyfile.
+#   2. Uses += syntax to append content to the main configuration, without overwriting existing values.
+#   3. Paths are relative starting from the Realtek directory.
+# ============================================================================
+
+# rtl_vcdj.h is the only header an integrator includes; it defines group
+# VCDJ, which config.h places under PERIPH_DRIVER.
+#
+# EXTRACT_ALL = YES publishes every member of a listed header, so the
+# force-included rtl_vcdj_vendor.h and the headers in src/ (vendor CtrlSW,
+# SoC config, self test) must not be added.
+
+# ---------------------------------------------------------------------------
+# Append Input Paths
+# ---------------------------------------------------------------------------
+# += means appending to the INPUT of the main doxyfile, not overwriting.
+# Group config.h is copied from doc/**/config by relocate_group_config.
+INPUT                   += driver/display/vcdj/inc/rtl_vcdj.h
+
+# ---------------------------------------------------------------------------
+# Append Exclude Paths
+# ---------------------------------------------------------------------------
+# EXCLUDE               +=
+
+# ---------------------------------------------------------------------------
+# Append Predefined Macros
+# ---------------------------------------------------------------------------
+# Append module-specific macros to control Doxygen parsing behavior.
+# PREDEFINED            +=
+
+# ---------------------------------------------------------------------------
+# Append Image Search Paths
+# ---------------------------------------------------------------------------
+# Directories Doxygen will search when resolving @image references in comments.
+# Example in source:  @image html arch.png "Architecture overview"
+# IMAGE_PATH            += driver/display/vcdj/doc/rtl87x3k/images
