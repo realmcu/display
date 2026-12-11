@@ -62,12 +62,30 @@ config REALTEK_LCD_AUTO_360_360_QSPI
 	default n
 	help
 		Enable the Realtek auto 360x360 QSPI LCD driver.
+		Known ST77916 IDs use the ST77916 sequence; every other ID,
+		including a failed read, uses the GC9B71 sequence.
 
 config REALTEK_LCD_ST77916_360_360_QSPI
 	bool "Enable Realtek LCD Device Driver 360 360"
 	default n
 	help
 		This config for realtek display lcd device driver
+
+config REALTEK_LCD_GC9B71_ONLY
+	bool "Limit auto 360x360 QSPI driver to GC9B71 panels"
+	depends on REALTEK_LCD_AUTO_360_360_QSPI
+	default n
+	help
+		Omit the ST77916 initialization sequence for a GC9B71-only product.
+
+config REALTEK_LCD_AUTO_ID_SPLASH
+	bool "Show the panel ID detection result as a boot color"
+	depends on REALTEK_LCD_AUTO_360_360_QSPI
+	default n
+	help
+		Diagnostic aid for boards without a log UART. After panel init the
+		screen is filled for 3 seconds: white = known panel ID, green =
+		unknown but readable ID, magenta = ID read failed.
 
 config REALTEK_LCD_JD9855_360_360_QSPI
 	bool "Enable Realtek LCD Device Driver JD9855 360 360"

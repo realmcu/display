@@ -22,6 +22,7 @@
 #include "rtl876x_pinmux.h"
 #include "clock_manager.h"
 #include "vector_table.h"
+#include "wdg.h"
 #include <zephyr/sys/printk.h>
 #include <zephyr/sys/util.h>
 
@@ -37,8 +38,11 @@
 #define LCD_QSPI_CMD_ID3                  (0xDC)
 
 #define LCD_PANEL_ID_ST77916              0x003F7F4FU
+#define LCD_PANEL_ID_ST77916_COMPAT       0x003F3F0FU
 #define LCD_PANEL_ID_GC9B71               0x004D387FU
 #define LCD_PANEL_ID_GC9B71_COMPAT        0x0044187FU
+#define LCD_PANEL_ID_INVALID_ALL_HIGH     0x007F7F7FU
+#define LCD_DBIC_RX_TIMEOUT_LOOPS         1000000U
 
 #define BIT_CMD_CH(x)           (((x) & 0x00000003) << 20)
 #define BIT_DATA_CH(x)          (((x) & 0x00000003) << 18)
@@ -58,8 +62,7 @@
 
 static T_LCDC_TE_TYPE use_TE = LCDC_TE_TYPE_HW_TE;
 
-#include "lcd_st77916_360_360_init_code.txt"
-#include "lcd_gc9b71_360_360_init_code.txt"
+#include "lcd_auto_init_tables.h"
 
 
 static void qspi_pad_config(void)
@@ -172,13 +175,16 @@ static void lcdc_dbic_enter_data_output_mode(uint32_t len_byte)
 //    DBIC_Cmd(ENABLE);
 }
 
-static void lcdc_dbic_receive_buf(uint16_t addr, uint16_t data_len, uint8_t *data,
+static bool lcdc_dbic_receive_buf(uint16_t addr, uint16_t data_len, uint8_t *data,
                                   uint16_t dummy_len, uint8_t so_dnum)
 {
     uint32_t rd_num = 0;
+    uint32_t timeout = LCD_DBIC_RX_TIMEOUT_LOOPS;
     DBIC_SSIENR_TypeDef dbic_ssienr = {.d32 = DBIC->SSIENR};
     dbic_ssienr.b.spic_en = 0;
     DBIC->SSIENR = dbic_ssienr.d32;
+
+    DBIC->FLUSH_FIFO = 0x01;
 
     DBIC_CTRLR0_TypeDef dbic_ctrlr0 = {.d32 = DBIC->CTRLR0};
     dbic_ctrlr0.b.cmd_ch = DBIC_CH_SINGLE;
@@ -210,17 +216,29 @@ static void lcdc_dbic_receive_buf(uint16_t addr, uint16_t data_len, uint8_t *dat
     DBIC->SSIENR = dbic_ssienr.d32;
 
     DBIC_SR_TypeDef dbic_sr;
-    while (rd_num < data_len)
+    while (rd_num < data_len && timeout > 0U)
     {
         dbic_sr.d32 = DBIC->SR;
         if (dbic_sr.b.rfne)
         {
             data[rd_num++] = DBIC->DR[0].byte;
         }
+        else
+        {
+            timeout--;
+        }
     }
 
     dbic_ssienr.b.spic_en = 0;
     DBIC->SSIENR = dbic_ssienr.d32;
+    DBIC->FLUSH_FIFO = 0x01;
+
+    while (rd_num < data_len)
+    {
+        data[rd_num++] = 0U;
+    }
+
+    return timeout > 0U;
 }
 
 static uint32_t lcd_id_to_u32(const uint8_t id[3])
@@ -228,47 +246,118 @@ static uint32_t lcd_id_to_u32(const uint8_t id[3])
     return ((uint32_t)id[0] << 16) | ((uint32_t)id[1] << 8) | id[2];
 }
 
-uint32_t rtk_lcd_hal_read_id(void)
+static bool lcd_id_is_valid(uint32_t lcd_id)
+{
+    return lcd_id != 0U && lcd_id != LCD_PANEL_ID_INVALID_ALL_HIGH;
+}
+
+static bool lcd_id_is_st77916(uint32_t lcd_id)
+{
+    return lcd_id == LCD_PANEL_ID_ST77916 || lcd_id == LCD_PANEL_ID_ST77916_COMPAT;
+}
+
+static bool lcd_id_is_gc9b71(uint32_t lcd_id)
+{
+    return lcd_id == LCD_PANEL_ID_GC9B71 || lcd_id == LCD_PANEL_ID_GC9B71_COMPAT;
+}
+
+static bool lcd_id_is_known(uint32_t lcd_id)
+{
+#ifndef CONFIG_REALTEK_LCD_GC9B71_ONLY
+    if (lcd_id_is_st77916(lcd_id))
+    {
+        return true;
+    }
+#endif
+    return lcd_id_is_gc9b71(lcd_id);
+}
+
+static uint32_t lcd_read_id_rddid(uint8_t so_dnum, uint8_t raw_out[4])
 {
     uint8_t id[3] = {0};
-    uint8_t data[4] = {0};
 
-    /* RDDID returns one dummy byte followed by ID1/ID2/ID3 on this panel. */
-    lcdc_dbic_receive_buf(LCD_QSPI_CMD_READ_ID, sizeof(data), data, 0, 1);
-    id[0] = data[1] & 0x7F;
-    id[1] = data[2] & 0x7F;
-    id[2] = data[3] & 0x7F;
-    uint32_t lcd_id = lcd_id_to_u32(id);
-    if (lcd_id != 0U)
+    raw_out[0] = 0U;
+    raw_out[1] = 0U;
+    raw_out[2] = 0U;
+    raw_out[3] = 0U;
+    if (!lcdc_dbic_receive_buf(LCD_QSPI_CMD_READ_ID, 4, raw_out, 0, so_dnum))
     {
-        printk("[LCD] id: %02X %02X %02X\n", id[0], id[1], id[2]);
-        DBG_DIRECT("[LCD] id: %02X %02X %02X", id[0], id[1], id[2]);
-        return lcd_id;
+        return 0U;
     }
 
-    lcdc_dbic_receive_buf(LCD_QSPI_CMD_READ_ID, sizeof(data), data, 0, 0);
-    id[0] = data[1] & 0x7F;
-    id[1] = data[2] & 0x7F;
-    id[2] = data[3] & 0x7F;
-    lcd_id = lcd_id_to_u32(id);
-    if (lcd_id != 0U)
+    /* RDDID returns one dummy byte followed by ID1/ID2/ID3 on these panels. */
+    id[0] = raw_out[1] & 0x7F;
+    id[1] = raw_out[2] & 0x7F;
+    id[2] = raw_out[3] & 0x7F;
+    return lcd_id_to_u32(id);
+}
+
+static uint32_t lcd_read_id_regs(uint8_t so_dnum, uint8_t raw_out[3])
+{
+    uint8_t id[3] = {0};
+
+    raw_out[0] = 0U;
+    raw_out[1] = 0U;
+    raw_out[2] = 0U;
+    if (!lcdc_dbic_receive_buf(LCD_QSPI_CMD_ID1, 1, &raw_out[0], 0, so_dnum) ||
+        !lcdc_dbic_receive_buf(LCD_QSPI_CMD_ID2, 1, &raw_out[1], 0, so_dnum) ||
+        !lcdc_dbic_receive_buf(LCD_QSPI_CMD_ID3, 1, &raw_out[2], 0, so_dnum))
     {
-        printk("[LCD] id (read mode 0): %02X %02X %02X\n", id[0], id[1], id[2]);
-        DBG_DIRECT("[LCD] id (read mode 0): %02X %02X %02X", id[0], id[1], id[2]);
-        return lcd_id;
+        return 0U;
     }
 
-    lcdc_dbic_receive_buf(LCD_QSPI_CMD_ID1, 1, &id[0], 0, 1);
-    lcdc_dbic_receive_buf(LCD_QSPI_CMD_ID2, 1, &id[1], 0, 1);
-    lcdc_dbic_receive_buf(LCD_QSPI_CMD_ID3, 1, &id[2], 0, 1);
-    id[0] &= 0x7F;
-    id[1] &= 0x7F;
-    id[2] &= 0x7F;
-    lcd_id = lcd_id_to_u32(id);
+    id[0] = raw_out[0] & 0x7F;
+    id[1] = raw_out[1] & 0x7F;
+    id[2] = raw_out[2] & 0x7F;
+    return lcd_id_to_u32(id);
+}
 
-    printk("[LCD] id from DA/DB/DC: %02X %02X %02X\n", id[0], id[1], id[2]);
-    DBG_DIRECT("[LCD] id from DA/DB/DC: %02X %02X %02X", id[0], id[1], id[2]);
-    return lcd_id;
+uint32_t rtk_lcd_hal_read_id(void)
+{
+    uint8_t raw4[4];
+    uint8_t raw3[3];
+    uint32_t fallback_id = 0U;
+    static const uint8_t so_modes[2] = {1U, 0U};
+
+    for (uint8_t i = 0; i < 2U; i++)
+    {
+        uint8_t so = so_modes[i];
+        uint32_t lcd_id = lcd_read_id_rddid(so, raw4);
+        if (lcd_id_is_known(lcd_id))
+        {
+            printk("[LCD] id(04,so=%u): %06X raw=%02X %02X %02X %02X\n",
+                   so, lcd_id, raw4[0], raw4[1], raw4[2], raw4[3]);
+            DBG_DIRECT("[LCD] id(04,so=%u): %06X raw=%02X %02X %02X %02X",
+                       so, lcd_id, raw4[0], raw4[1], raw4[2], raw4[3]);
+            return lcd_id;
+        }
+        if (fallback_id == 0U && lcd_id_is_valid(lcd_id))
+        {
+            fallback_id = lcd_id;
+        }
+    }
+
+    for (uint8_t i = 0; i < 2U; i++)
+    {
+        uint8_t so = so_modes[i];
+        uint32_t lcd_id = lcd_read_id_regs(so, raw3);
+        if (lcd_id_is_known(lcd_id))
+        {
+            printk("[LCD] id(DA-DC,so=%u): %06X raw=%02X %02X %02X\n",
+                   so, lcd_id, raw3[0], raw3[1], raw3[2]);
+            DBG_DIRECT("[LCD] id(DA-DC,so=%u): %06X raw=%02X %02X %02X",
+                       so, lcd_id, raw3[0], raw3[1], raw3[2]);
+            return lcd_id;
+        }
+        if (fallback_id == 0U && lcd_id_is_valid(lcd_id))
+        {
+            fallback_id = lcd_id;
+        }
+    }
+
+    printk("[LCD] id unknown: %06X\n", fallback_id);
+    DBG_DIRECT("[LCD] id unknown: %06X", fallback_id);
+    return fallback_id;
 }
 
 void rtk_lcd_hal_set_window(uint16_t xStart, uint16_t yStart, uint16_t w, uint16_t h)
@@ -438,9 +527,9 @@ void rtk_lcd_hal_update_framebuffer(uint8_t *buf, uint32_t len)
     LCDC_AXIMUXMode(LCDC_FW_MODE);
 }
 
-void rtk_lcd_hal_clear_screen(uint32_t ARGB_color)
+static void lcd_fill_rect(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint32_t ARGB_color)
 {
-    rtk_lcd_hal_set_window(0, 0, LCD_AUTO_360_360_WIDTH, LCD_AUTO_360_360_HEIGHT);
+    rtk_lcd_hal_set_window(x, y, w, h);
     uint8_t *RGB_transfer = (uint8_t *)&ARGB_color;
     uint32_t clear_buf[64] = {0};
 #if INPUT_PIXEL_BYTES == 4
@@ -487,7 +576,7 @@ void rtk_lcd_hal_clear_screen(uint32_t ARGB_color)
     LCDC_SwitchMode(LCDC_AUTO_MODE);
     LCDC_SwitchDirect(LCDC_TX_MODE);
 
-    LCDC_SetTxPixelLen(rtk_lcd_hal_get_height() * rtk_lcd_hal_get_width());
+    LCDC_SetTxPixelLen((uint32_t)w * h);
 
     LCDC_Cmd(ENABLE);
 
@@ -510,6 +599,11 @@ void rtk_lcd_hal_clear_screen(uint32_t ARGB_color)
     LCDC_ClearDmaFifo();
     LCDC_ClearTxPixelCnt();
     LCDC_AXIMUXMode(LCDC_FW_MODE);
+}
+
+void rtk_lcd_hal_clear_screen(uint32_t ARGB_color)
+{
+    lcd_fill_rect(0, 0, LCD_AUTO_360_360_WIDTH, LCD_AUTO_360_360_HEIGHT, ARGB_color);
 }
 
 void rtk_lcd_hal_init(void)
@@ -579,25 +673,53 @@ void rtk_lcd_hal_init(void)
         printk("[LCD] read id failed\n");
         DBG_DIRECT("[LCD] read id failed");
     }
-    else if (lcd_id == LCD_PANEL_ID_ST77916)
+#ifndef CONFIG_REALTEK_LCD_GC9B71_ONLY
+    if (lcd_id_is_st77916(lcd_id))
     {
         ST77916_INIT_CODE();
     }
-    else if (lcd_id == LCD_PANEL_ID_GC9B71 ||
-             lcd_id == LCD_PANEL_ID_GC9B71_COMPAT)
+    else
+#endif
+    if (lcd_id_is_gc9b71(lcd_id))
     {
         GC9B71_INIT_CODE();
     }
     else
     {
+        /* Some GC9B71 modules report IDs outside the known list (or fail the
+         * read); ST77916 IDs are known, so default to GC9B71. */
+        printk("[LCD] unknown id %06X, using GC9B71 init\n", lcd_id);
+        DBG_DIRECT("[LCD] unknown id %06X, using GC9B71 init", lcd_id);
         GC9B71_INIT_CODE();
-        printk("[LCD] no init sequence for id: %06X\n", lcd_id);
     }
 
     DBIC_IMR_TypeDef dbic_reg_0x2c = {.d32 = DBIC->IMR};
     dbic_reg_0x2c.b.dreim = 1;
     DBIC->IMR = dbic_reg_0x2c.d32;
+#ifdef CONFIG_REALTEK_LCD_AUTO_ID_SPLASH
+    /* Colors stay distinguishable even if the panel swaps red and blue. */
+    if (lcd_id_is_known(lcd_id))
+    {
+        rtk_lcd_hal_clear_screen(0x00FFFFFF);
+    }
+    else if (lcd_id_is_valid(lcd_id))
+    {
+        rtk_lcd_hal_clear_screen(0x0000FF00);
+    }
+    else
+    {
+        rtk_lcd_hal_clear_screen(0x00FF00FF);
+    }
+    /* Runs before any thread feeds the boot watchdog. */
+    for (uint32_t i = 0; i < 30U; i++)
+    {
+        wdg_kick();
+        platform_delay_ms(100);
+    }
+    wdg_kick();
+#else
     rtk_lcd_hal_clear_screen(0x000000FF);
+#endif
     DBG_DIRECT("%s %d", __FUNCTION__, __LINE__);
 }
 

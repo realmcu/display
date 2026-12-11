@@ -1809,20 +1809,24 @@ static JPU_ERROR hal_jpu_dec_prepare(JPU_DEC_PARAM *dec_param, uint8_t *frame_bu
         fb_size = fb_width * fb_height;
     }
 
-    uint32_t required_size = fb_size + 7 + header_sz;
+    uint32_t cache_line_size = 32;
+    uint32_t invalidate_size = (fb_size + cache_line_size - 1u) &
+                               ~(cache_line_size - 1u);
+    uint32_t required_size = invalidate_size + 31 + header_sz;
     uint8_t *fb_raw = frame_buffer;
     uint8_t *fb = NULL;
     bool fb_owned = false;
 
     if (fb_raw)
     {
-        uint32_t fb_addr = (((uint32_t)fb_raw + 7 + header_sz) >> 3) << 3;
+        uint32_t fb_addr = (((uint32_t)fb_raw + 31 + header_sz) >> 5) << 5;
         uint32_t fb_offset = fb_addr - (uint32_t)fb_raw;
 
-        if (frame_buffer_size < fb_offset || frame_buffer_size - fb_offset < fb_size)
+        if (frame_buffer_size < fb_offset ||
+            frame_buffer_size - fb_offset < invalidate_size)
         {
             DBG_DIRECT("external fb too small, have %d need %d\n", frame_buffer_size,
-                       fb_offset + fb_size);
+                       fb_offset + invalidate_size);
             return JPU_ERR_INVALID_FRAME_BUFFER;
         }
         fb = (uint8_t *)fb_addr;
@@ -1835,7 +1839,7 @@ static JPU_ERROR hal_jpu_dec_prepare(JPU_DEC_PARAM *dec_param, uint8_t *frame_bu
             DBG_DIRECT("fb malloc failed, size %d\n", required_size);
             return JPU_ERR_MALLOC_FAIL;
         }
-        fb = (uint8_t *)((((uint32_t)fb_raw + 7 + header_sz) >> 3) << 3);  // align to 8
+        fb = (uint8_t *)((((uint32_t)fb_raw + 31 + header_sz) >> 5) << 5);  // align to 32
         fb_owned = true;
     }
     // DBG_DIRECT("fb 0x%x fb_raw 0x%x, *output 0x%x, sz %d \n", fb, fb_raw, *output, fb_size);
@@ -2018,7 +2022,15 @@ static JPU_ERROR hal_jpu_dec_output(JPU_DEC_STATE_RECORD *record, uint32_t ret,
     *dec_w = info->alignedWidth;
     *dec_h = info->alignedHeight;
 
-    // DBG_DIRECT("INT_JPU_DONE cnt %d\n", hw_info->cycle);
+    /*
+     * Publish DMA output before the CPU or renderer reads it. The pixel start
+     * is 32-byte aligned by hal_jpu_dec_prepare(), so this maintenance range
+     * cannot discard allocator metadata or a dirty header in a shared line.
+     */
+    uint32_t invalidate_size = (record->frame_buffer_size + 31u) & ~31u;
+    SCB_InvalidateDCache_by_Addr((uint32_t *)record->frame_buffer, invalidate_size);
+    __DSB();
+    __ISB();
 
     return JPU_SUCCESS;
 }
