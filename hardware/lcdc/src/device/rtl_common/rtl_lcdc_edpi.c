@@ -205,6 +205,13 @@ uint16_t EDPI_GetLineINTPos(void)
     return edpi_reg_0x24.b.lipos;
 }
 
+void EDPI_SetLineINTPos(uint16_t pos)
+{
+    EDPI_LINE_INT_POS_TypeDef edpi_reg_0x24 = {.d32 = EDPI->EDPI_LINE_INT_POS};
+    edpi_reg_0x24.b.lipos = pos;
+    EDPI->EDPI_LINE_INT_POS = edpi_reg_0x24.d32;
+}
+
 uint16_t EDPI_GetXPos(void)
 {
     EDPI_PIXEL_POS_TypeDef edpi_reg_0x28 = {.d32 = EDPI->EDPI_PIXEL_POS};

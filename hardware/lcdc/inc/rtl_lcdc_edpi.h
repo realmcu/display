@@ -438,6 +438,22 @@ void EDPI_MaskLineINTConfig(FunctionalState state);
 void EDPI_ClearLineINTPendingBit(void);
 
 /**
+ * \brief  Set line interrupt position.
+ *
+ * \param[in] pos: Line interrupt position.
+ *
+ * <b>Example usage</b>
+ * \code{.c}
+ *
+ * void driver_lcdc_edpi_init(void)
+ * {
+ *     EDPI_SetLineINTPos(100);
+ * }
+ * \endcode
+ */
+void EDPI_SetLineINTPos(uint16_t pos);
+
+/**
  * \brief  Get line interrupt position.
  *
  * \return Line interrupt position.
@@ -452,6 +468,22 @@ void EDPI_ClearLineINTPendingBit(void);
  * \endcode
  */
 uint16_t EDPI_GetLineINTPos(void);
+
+/**
+ * \brief  Get line interrupt status.
+ *
+ * \return Line interrupt status.
+ *
+ * <b>Example usage</b>
+ * \code{.c}
+ *
+ * void driver_lcdc_edpi_init(void)
+ * {
+ *     ITStatus status = EDPI_GetLineINTStatus();
+ * }
+ * \endcode
+ */
+ITStatus EDPI_GetLineINTStatus(void);
 
 /**
  * \brief  Get current X position.
