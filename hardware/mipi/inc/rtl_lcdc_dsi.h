@@ -17,7 +17,8 @@ extern "C" {
 /*============================================================================*
  *                        Header Files
  *============================================================================*/
-#include "rtl876x.h"
+#include "rtl_rcc.h"
+#include "address_map.h"
 
 /*============================================================================*
  *                         DSI Registers Memory Map
@@ -636,6 +637,21 @@ typedef union
             } b;
         } DSI_PHY_IF_CFG_TypeDef;
 
+    /* PHY_ULPS_CTRL  (0xa8) */
+    typedef union
+        {
+            uint32_t d32;
+            uint8_t d8[4];
+            struct
+            {
+                uint32_t phy_txrequlpsclk: 1;
+                uint32_t phy_txexitulpsclk: 1;
+                uint32_t phy_txrequlpslan: 1;
+                uint32_t phy_txexitulpslan: 1;
+                const uint32_t reserved_0: 28;
+            } b;
+        } DSI_PHY_ULPS_CTRL_TypeDef;
+
     /* PHY_STATUS  (0xb0) */
     typedef union
         {
@@ -762,6 +778,22 @@ typedef union
             } b;
         } DSI_PHY_MODE_TypeDef;
 
+    /* VID_SHADOW_CTRL  (0x100) */
+    typedef union
+        {
+            uint32_t d32;
+            uint8_t d8[4];
+            struct
+            {
+                uint32_t vid_shadow_en: 1;
+                const uint32_t reserved_0: 7;
+                uint32_t vid_shadow_req: 1;
+                const uint32_t reserved_1: 7;
+                uint32_t vid_shadow_pin_req: 1;
+                const uint32_t reserved_2: 15;
+            } b;
+        } DSI_VID_SHADOW_CTRL_TypeDef;
+
     /* EDPI_TE_HW_CFG  (0x11c) */
     typedef union
         {
@@ -852,7 +884,7 @@ typedef union
     /*============================================================================*
     *                         DSI Declaration
     *============================================================================*/
-#define DSI                            ((DSI_TypeDef           *) MIPI_REG_BASE)
+#define DSI                            ((DSI_TypeDef           *) MIPI_BASE)
 
     /** \defgroup DSI         DSI
          * \brief
@@ -1075,6 +1107,12 @@ typedef union
      *  falling under the 2MHz floor. */
 #define DSI_PHY_ESC_CLK_TARGET_KHZ      (20000U)
 
+    /** Twakeup: the D-PHY must be out of ULPS for this long before the link may
+     *  carry a transmission again. The MIPI D-PHY specification puts the
+     *  minimum at 1ms, which is what \ref DSI_ExitUlps waits out before it
+     *  returns. */
+#define DSI_PHY_ULPS_WAKEUP_US          (1000U)
+
     /** eDPI line buffer depth, the largest command the panel may hand over at once. */
 #define DSI_EDPI_DEFAULT_CMD_SIZE       (598U)
 
@@ -1279,13 +1317,35 @@ typedef struct
                                      \ref VIDEO_NON_BURST_WITH_SYNC_EVENTS,
                                      \ref VIDEO_BURST_MODE_2 or \ref VIDEO_BURST_MODE_3. */
 
-    /* Optional, both default to 0, which sends the line as one packet with no
-       filler. A null packet pads the link, so a burst-mode line leaves at the
-       pixel rate instead of at full link rate: raise NullPacketSize to slow the
-       effective pixel rate when the D-PHY runs much faster than the DPI. */
-    uint32_t NumberOfChunks;    /*!< Chunks per line; 0 or 1 means a single packet. */
-    uint32_t NullPacketSize;    /*!< Payload size of the null packet paired with each packet. */
+    /* Optional, both default to 0, which sends the line as a single packet with
+       no filler. They only bite in the non-burst modes: there
+       NumberOfChunks x vid_pkt_size is the pixels per line, and a non-zero
+       NullPacketSize pads each chunk so the outgoing pixel rate matches the
+       incoming one. In burst mode the host ignores both fields. */
+    uint32_t NumberOfChunks;    /*!< Packets per line in non-burst; 0 or 1 means a single packet. */
+    uint32_t NullPacketSize;    /*!< Payload size of the null packet paired with each chunk. */
 } DSI_VideoCfgTypeDef;
+
+/**
+ * \brief       DSI DPI shadow (dynamic configuration update) definition.
+ *
+ *              All fields default to 0, which keeps the DPI timing in the
+ *              register bank and every update request on the software side.
+ *
+ * \ingroup     DSI_Exported_Types
+ */
+typedef struct
+{
+    uint32_t Enable;        /*!< 1 lets the DPI take its timing from the shadow
+                                 registers, so VID_MODE_CFG and the video timing
+                                 may be rewritten while a frame is on the link. */
+    uint32_t PinRequest;    /*!< 1 takes the update request from the external
+                                 dpiupdatecfg pin, which the eDPI block can
+                                 pulse on its own
+                                 (LCDC_eDPICfgTypeDef::eDPI_UpdateCfgEn).
+                                 0 requests the update from software through
+                                 \ref DSI_RequestVideoUpdate. */
+} DSI_ShadowCfgTypeDef;
 
 /**
  * \brief       DSI adapted command mode (eDPI) tearing-effect configuration.
@@ -1359,15 +1419,13 @@ typedef struct
  *              Clears PWR_UP.shutdownz to put the DSI core into reset /
  *              power-down state, so registers can be safely reconfigured.
  *
- * \param[in]   DSIx : pointer to the DSI peripheral registers.
- *
  * <b>Example usage</b>
  * \code{.c}
  *
  * void driver_dsi_restart(void)
  * {
  *     // Put the host into reset before re-programming it.
- *     DSI_DeInit(DSI);
+ *     DSI_DeInit();
  *
  *     // The whole init sequence (DSI_Init -> mode -> PHY -> DSI_Start) is
  *     // required again afterwards.
@@ -1376,7 +1434,7 @@ typedef struct
  *
  * \ingroup     DSI_Exported_Functions
  */
-void DSI_DeInit(DSI_TypeDef *DSIx);
+void DSI_DeInit(void);
 
 /**
  * \brief       Initialize the DSI host controller.
@@ -1387,7 +1445,6 @@ void DSI_DeInit(DSI_TypeDef *DSIx);
  *              Host programming flow (reset -> PHY_IF_CFG -> INT_MSK -> DPI ->
  *              PHY timing).
  *
- * \param[in]   DSIx   : pointer to the DSI peripheral registers.
  * \param[in]   Config : pointer to DSI_ConfigTypeDef that contains the
  *                       panel and D-PHY PLL parameters.
  *
@@ -1415,16 +1472,16 @@ void DSI_DeInit(DSI_TypeDef *DSIx);
  *         .eDPICommandSize = DSI_EDPI_DEFAULT_CMD_SIZE,
  *     };
  *
- *     DSI_Init(DSI, &cfg);
+ *     DSI_Init(&cfg);
  *
  *     // Every packet type goes out in low-power by default; narrow it here.
- *     DSI_ConfigLPM(DSI, DSI_LP_CMD_ALL & ~DSI_LP_DCS_LONG_WRITE);
+ *     DSI_ConfigLPM(DSI_LP_CMD_ALL & ~DSI_LP_DCS_LONG_WRITE);
  * }
  * \endcode
  *
  * \ingroup     DSI_Exported_Functions
  */
-FlagStatus DSI_Init(DSI_TypeDef *DSIx, const DSI_ConfigTypeDef *Config);
+FlagStatus DSI_Init(const DSI_ConfigTypeDef *Config);
 
 /**
  * \brief       Select which packet types go out in low-power.
@@ -1432,7 +1489,6 @@ FlagStatus DSI_Init(DSI_TypeDef *DSIx, const DSI_ConfigTypeDef *Config);
  *              \ref DSI_Init enables every type in \ref DSI_LP_CMD_ALL; call
  *              this afterwards to keep a single transaction in high-speed.
  *
- * \param[in]   DSIx : pointer to the DSI peripheral registers.
  * \param[in]   Mask : OR of the \ref DSI_LP masks.
  *
  * \return      DSI_STATUS_OK on success, DSI_STATUS_ERROR if a bit outside the
@@ -1442,12 +1498,12 @@ FlagStatus DSI_Init(DSI_TypeDef *DSIx, const DSI_ConfigTypeDef *Config);
  * \code{.c}
  *
  * // Send this one command in high-speed while the rest stay in low-power.
- * DSI_ConfigLPM(DSI, DSI_LP_CMD_ALL & ~DSI_LP_DCS_LONG_WRITE);
+ * DSI_ConfigLPM(DSI_LP_CMD_ALL & ~DSI_LP_DCS_LONG_WRITE);
  * \endcode
  *
  * \ingroup     DSI_Exported_Functions
  */
-FlagStatus DSI_ConfigLPM(DSI_TypeDef *DSIx, uint32_t Mask);
+FlagStatus DSI_ConfigLPM(uint32_t Mask);
 
 /**
  * \brief       Configure the DSI to operate in Video mode.
@@ -1458,7 +1514,6 @@ FlagStatus DSI_ConfigLPM(DSI_TypeDef *DSIx, uint32_t Mask);
  *              low-power blanking areas, chunking, the null packet size and both
  *              the horizontal and vertical timings.
  *
- * \param[in]   DSIx   : pointer to the DSI peripheral registers.
  * \param[in]   VidCfg : pointer to DSI_VideoCfgTypeDef, in pixels and lines.
  *
  * \return      DSI_STATUS_OK on success, DSI_STATUS_ERROR on invalid arguments.
@@ -1481,18 +1536,90 @@ FlagStatus DSI_ConfigLPM(DSI_TypeDef *DSIx, uint32_t Mask);
  *         // .NullPacketSize = 0x1e00,  // pad the link to slow the pixel rate
  *     };
  *
- *     DSI_ConfigVideoMode(DSI, &VidCfg);
+ *     DSI_ConfigVideoMode(&VidCfg);
  * }
  * \endcode
  *
  * \ingroup     DSI_Exported_Functions
  */
-FlagStatus DSI_ConfigVideoMode(DSI_TypeDef *DSIx, const DSI_VideoCfgTypeDef *VidCfg);
+FlagStatus DSI_ConfigVideoMode(const DSI_VideoCfgTypeDef *VidCfg);
+
+/**
+ * \brief       Switch the DPI timing between the register bank and shadow.
+ *
+ *              With the feature on, the DPI reads its configuration from the
+ *              auxiliary (shadow) registers instead of the register bank, so
+ *              \ref DSI_ConfigVideoMode may be rewritten while a frame is on
+ *              the link. Turning it on also requests the first copy, so the
+ *              shadow registers start out holding the current timing; later
+ *              updates go through \ref DSI_RequestVideoUpdate.
+ *
+ * \param[in]   ShadowCfg  : pointer to DSI_ShadowCfgTypeDef. Pass NULL to turn
+ *                           the feature off.
+ *
+ * \return      DSI_STATUS_OK on success, DSI_STATUS_ERROR on invalid arguments
+ *              or if the initial copy never completed.
+ *
+ * <b>Example usage</b>
+ * \code{.c}
+ *
+ * void driver_dsi_video_shadow_init(void)
+ * {
+ *     DSI_ShadowCfgTypeDef shadow_cfg =
+ *     {
+ *         .Enable     = 1,
+ *         .PinRequest = 0,    // update requests come from software
+ *     };
+ *
+ *     // From here on a timing change is applied at the end of a frame.
+ *     DSI_ConfigVideoShadow(&shadow_cfg);
+ * }
+ * \endcode
+ *
+ * \ingroup     DSI_Exported_Functions
+ */
+FlagStatus DSI_ConfigVideoShadow(const DSI_ShadowCfgTypeDef *ShadowCfg);
+
+/**
+ * \brief       Ask the host to pick up a new DPI timing from the register bank.
+ *
+ *              Sets VID_SHADOW_CTRL.vid_shadow_req and waits for the hardware
+ *              to clear it again, i.e. for the copy into the shadow registers
+ *              to finish. The host applies the copied timing at the end of the
+ *              frame that is on the link at that moment.
+ *
+ * \return      DSI_STATUS_OK once the copy completed, DSI_STATUS_ERROR on
+ *              timeout.
+ *
+ * \note        \ref DSI_ConfigVideoShadow must already have enabled the
+ *              feature, otherwise the request is harmless but pointless.
+ *
+ * \note        Never issue the request on the first line of a frame, and do not
+ *              combine it with \ref DSI_ConfigVPG: the pattern generator and
+ *              the shadow update are not meant to run together.
+ *
+ * \note        When the host is configured to take its update request from the
+ *              dpiupdatecfg pin (DSI_ShadowCfgTypeDef::PinRequest), this call
+ *              returns DSI_STATUS_ERROR rather than pretending to update.
+ *
+ * <b>Example usage</b>
+ * \code{.c}
+ *
+ * void driver_dsi_change_frame_rate(void)
+ * {
+ *     DSI_VideoCfgTypeDef vid_cfg = new_timing;
+ *
+ *     DSI_ConfigVideoMode(&vid_cfg);        // lands in the register bank only
+ *     DSI_RequestVideoUpdate();             // ... and takes effect next frame
+ * }
+ * \endcode
+ *
+ * \ingroup     DSI_Exported_Functions
+ */
+FlagStatus DSI_RequestVideoUpdate(void);
 
 /**
  * \brief       Start the DSI in Video mode.
- *
- * \param[in]   DSIx           : pointer to the DSI peripheral registers.
  *
  *
  * <b>Example usage</b>
@@ -1501,13 +1628,13 @@ FlagStatus DSI_ConfigVideoMode(DSI_TypeDef *DSIx, const DSI_VideoCfgTypeDef *Vid
  * void driver_dsi_video_mode_start(void)
  * {
  *     // After Config screen in Adapted Command mode, start the DSI in Video mode.
- *     DSI_StartVideoMode(DSI);
+ *     DSI_StartVideoMode();
  * }
  * \endcode
  *
  * \ingroup     DSI_Exported_Functions
  */
-void DSI_StartVideoMode(DSI_TypeDef *DSIx);
+void DSI_StartVideoMode(void);
 
 /**
  * \brief       Configure the adapted command mode tearing-effect handling.
@@ -1517,7 +1644,6 @@ void DSI_StartVideoMode(DSI_TypeDef *DSIx);
  *              asserted as well, because the panel has to turn the link around
  *              to send the acknowledge back.
  *
- * \param[in]   DSIx          : pointer to the DSI peripheral registers.
  * \param[in]   AdaptedCmdCfg : pointer to DSI_AdaptedCmdCfgTypeDef. Pass a
  *                              zeroed structure to leave TE off.
  *
@@ -1539,14 +1665,14 @@ void DSI_StartVideoMode(DSI_TypeDef *DSIx);
  *     AdaptedCmdCfg.hw_set_scan_line     = 1;
  *     AdaptedCmdCfg.scan_line_parameter  = 0;
  *
- *     DSI_ConfigAdaptedCommandMode(DSI, &AdaptedCmdCfg);
+ *     DSI_ConfigAdaptedCommandMode(&AdaptedCmdCfg);
  * }
  * \endcode
  *
  * \ingroup     DSI_Exported_Functions
  */
-FlagStatus DSI_ConfigAdaptedCommandMode(DSI_TypeDef *DSIx,
-                                        const DSI_AdaptedCmdCfgTypeDef *AdaptedCmdCfg);
+FlagStatus DSI_ConfigAdaptedCommandMode(
+    const DSI_AdaptedCmdCfgTypeDef *AdaptedCmdCfg);
 
 /**
  * \brief       Enable or disable the video pattern generator.
@@ -1555,7 +1681,6 @@ FlagStatus DSI_ConfigAdaptedCommandMode(DSI_TypeDef *DSIx,
  *              the eDPI pixels, which is how the link can be brought up without
  *              a panel attached.
  *
- * \param[in]   DSIx         : pointer to the DSI peripheral registers.
  * \param[in]   Enable       : 1 to send the internal pattern, 0 for real pixels.
  * \param[in]   Mode         : \ref VIDEO_VPG_MODE_V_AND_H or \ref VIDEO_VPG_MODE_ONLY_V.
  * \param[in]   Orientation  : \ref VIDEO_VPG_ORIENTATION_V or \ref VIDEO_VPG_ORIENTATION_H.
@@ -1566,13 +1691,12 @@ FlagStatus DSI_ConfigAdaptedCommandMode(DSI_TypeDef *DSIx,
  * \code{.c}
  *
  * // Send a horizontal-bar test pattern instead of panel data.
- * DSI_ConfigVPG(DSI, 1, VIDEO_VPG_MODE_V_AND_H, VIDEO_VPG_ORIENTATION_H);
+ * DSI_ConfigVPG(1, VIDEO_VPG_MODE_V_AND_H, VIDEO_VPG_ORIENTATION_H);
  * \endcode
  *
  * \ingroup     DSI_Exported_Functions
  */
-FlagStatus DSI_ConfigVPG(DSI_TypeDef *DSIx, uint32_t Enable,
-                         uint32_t Mode, uint32_t Orientation);
+FlagStatus DSI_ConfigVPG(uint32_t Enable, uint32_t Mode, uint32_t Orientation);
 
 /**
  * \brief       Power up the D-PHY through the host interface.
@@ -1584,8 +1708,6 @@ FlagStatus DSI_ConfigVPG(DSI_TypeDef *DSIx, uint32_t Enable,
  *
  *              Precondition: the RTL D-PHY PLL must already be configured with
  *              DPHY_Init(), and \ref DSI_Init must have run.
- *
- * \param[in]   DSIx : pointer to the DSI peripheral registers.
  *
  * \return      DSI_STATUS_OK once every active lane is in Stop state,
  *              DSI_STATUS_ERROR on timeout (PHY_STATUS shows which lane stuck).
@@ -1599,7 +1721,7 @@ FlagStatus DSI_ConfigVPG(DSI_TypeDef *DSIx, uint32_t Enable,
  *     DPHY_Init(1, 40, 400);   // 1 lane, 40MHz CKREF, 400MHz HS bit clock
  *
  *     // Returns only once all active lanes are in Stop (LP-11) state.
- *     if (DSI_ConfigPhyPins(DSI) != DSI_STATUS_OK)
+ *     if (DSI_ConfigPhyPins() != DSI_STATUS_OK)
  *     {
  *         return;
  *     }
@@ -1608,7 +1730,7 @@ FlagStatus DSI_ConfigVPG(DSI_TypeDef *DSIx, uint32_t Enable,
  *
  * \ingroup     DSI_Exported_Functions
  */
-FlagStatus DSI_ConfigPhyPins(DSI_TypeDef *DSIx);
+FlagStatus DSI_ConfigPhyPins(void);
 
 /**
  * \brief       Configure and enable the Auto-ULPS control scheme.
@@ -1618,7 +1740,6 @@ FlagStatus DSI_ConfigPhyPins(DSI_TypeDef *DSIx);
  *              mechanism. Only meaningful when eDPI is used in Adapted Command
  *              mode.
  *
- * \param[in]   DSIx        : pointer to the DSI peripheral registers.
  * \param[in]   AutoUlpsCfg : pointer to DSI_AutoUlpsCfgTypeDef structure that
  *                            contains the Auto-ULPS configuration parameters.
  *
@@ -1638,7 +1759,7 @@ FlagStatus DSI_ConfigPhyPins(DSI_TypeDef *DSIx);
  *     AutoUlpsCfg.PllOffInUlps   = 0;
  *     AutoUlpsCfg.PrePllOffRequest = 0;
  *
- *     if (DSI_ConfigAutoUlps(DSI, &AutoUlpsCfg) != DSI_STATUS_OK)
+ *     if (DSI_ConfigAutoUlps(&AutoUlpsCfg) != DSI_STATUS_OK)
  *     {
  *         // wake-up divider/count left at 0, or MinimumTime out of range
  *         return;
@@ -1648,8 +1769,7 @@ FlagStatus DSI_ConfigPhyPins(DSI_TypeDef *DSIx);
  *
  * \ingroup     DSI_Exported_Functions
  */
-FlagStatus DSI_ConfigAutoUlps(DSI_TypeDef *DSIx,
-                              const DSI_AutoUlpsCfgTypeDef *AutoUlpsCfg);
+FlagStatus DSI_ConfigAutoUlps(const DSI_AutoUlpsCfgTypeDef *AutoUlpsCfg);
 
 /**
  * \brief       Disable the Auto-ULPS control scheme.
@@ -1657,21 +1777,94 @@ FlagStatus DSI_ConfigAutoUlps(DSI_TypeDef *DSIx,
  *              Clears AUTO_ULPS_MODE.auto_ulps to turn off the automatic ULPS
  *              mechanism.
  *
- * \param[in]   DSIx : pointer to the DSI peripheral registers.
- *
  * <b>Example usage</b>
  * \code{.c}
  *
  * void driver_dsi_suspend(void)
  * {
  *     // Stop entering ULPS automatically before powering the link down.
- *     DSI_DisableAutoUlps(DSI);
+ *     DSI_DisableAutoUlps();
  * }
  * \endcode
  *
  * \ingroup     DSI_Exported_Functions
  */
-void DSI_DisableAutoUlps(DSI_TypeDef *DSIx);
+void DSI_DisableAutoUlps(void);
+
+/**
+ * \brief       Put the link into ULPS (Ultra Low Power State) from software.
+ *
+ *              Waits for the command FIFOs to drain, then requests ULPS on the
+ *              clock lane and on every active data lane through
+ *              PHY_ULPS_CTRL, and waits until PHY_STATUS reports the lanes
+ *              as being in ULPS. The request stays asserted, so the link
+ *              remains there until \ref DSI_ExitUlps runs.
+ *
+ *              On failure the request is withdrawn again and the link is left
+ *              where it was, so a caller may keep transmitting.
+ *
+ * \return      DSI_STATUS_OK once every active lane is in ULPS,
+ *              DSI_STATUS_ERROR if the FIFOs never drained or a lane did not
+ *              enter ULPS in time (PHY_STATUS shows which one stuck).
+ *
+ * \note        ULPS is only usable while nothing is on the link: no video
+ *              stream and no queued command. To keep eDPI in low power
+ *              automatically instead, use \ref DSI_ConfigAutoUlps.
+ *
+ * <b>Example usage</b>
+ * \code{.c}
+ *
+ * void driver_dsi_suspend(void)
+ * {
+ *     // Nothing queued, nothing streaming: park the link in ULPS.
+ *     if (DSI_EnterUlps() != DSI_STATUS_OK)
+ *     {
+ *         // a lane never went quiet; PHY_STATUS says which
+ *         return;
+ *     }
+ * }
+ * \endcode
+ *
+ * \ingroup     DSI_Exported_Functions
+ */
+FlagStatus DSI_EnterUlps(void);
+
+/**
+ * \brief       Bring the link back out of ULPS.
+ *
+ *              Follows the real-time sequence the SoC integration requires,
+ *              which differs from the Synopsys user guide: the ULPS request
+ *              stays asserted while the exit request is raised, the lanes are
+ *              polled until they report ULPS left, the request is then
+ *              dropped with the exit still held, and Twakeup
+ *              (\ref DSI_PHY_ULPS_WAKEUP_US) is allowed to elapse before
+ *              PHY_ULPS_CTRL is cleared.
+ *
+ *              See "Bee3pro Display controller SPEC", eDPI interface exit ULPM
+ *              flow (section 11.8.3).
+ *
+ * \return      DSI_STATUS_OK once the link is usable again, DSI_STATUS_ERROR
+ *              if a lane stayed in ULPS; PHY_ULPS_CTRL is cleared in that case
+ *              too, so a retry starts from a known state.
+ *
+ * <b>Example usage</b>
+ * \code{.c}
+ *
+ * void driver_dsi_resume(void)
+ * {
+ *     // Returns only after Twakeup, i.e. when a command may be sent again.
+ *     if (DSI_ExitUlps() != DSI_STATUS_OK)
+ *     {
+ *         return;
+ *     }
+ *
+ *     DSI_ShortWrite(0, DSI_DCS_SHORT_PKT_WRITE_P0, 0x29, 0);
+ * }
+ * \endcode
+ *
+ * \ingroup     DSI_Exported_Functions
+ */
+FlagStatus DSI_ExitUlps(void);
 
 /**
  * \brief       Send a DCS/Generic short packet (0, 1 or 2 parameters).
@@ -1680,7 +1873,6 @@ void DSI_DisableAutoUlps(DSI_TypeDef *DSIx);
  *              the packet header to GEN_HDR. For 0-parameter commands Param2
  *              is ignored (forced to 0).
  *
- * \param[in]   DSIx      : pointer to the DSI peripheral registers.
  * \param[in]   ChannelID : virtual channel ID of the packet (2 bits).
  * \param[in]   Mode      : DSI data type (e.g. DSI_DCS_SHORT_PKT_WRITE_P0/P1).
  * \param[in]   Param1    : first parameter byte.
@@ -1695,20 +1887,19 @@ void DSI_DisableAutoUlps(DSI_TypeDef *DSIx);
  * void driver_dsi_send_cmds(void)
  * {
  *     // DCS command 0x11 (Sleep Out), no parameter.
- *     DSI_ShortWrite(DSI, 0, DSI_DCS_SHORT_PKT_WRITE_P0, 0x11, 0);
+ *     DSI_ShortWrite(0, DSI_DCS_SHORT_PKT_WRITE_P0, 0x11, 0);
  *
  *     // DCS command 0x36 (Address Set), one parameter: MADCTL = 0x00.
- *     DSI_ShortWrite(DSI, 0, DSI_DCS_SHORT_PKT_WRITE_P1, 0x36, 0x00);
+ *     DSI_ShortWrite(0, DSI_DCS_SHORT_PKT_WRITE_P1, 0x36, 0x00);
  *
  *     // Generic short write with two parameters.
- *     DSI_ShortWrite(DSI, 0, DSI_GEN_SHORT_PKT_WRITE_P2, 0x01, 0x02);
+ *     DSI_ShortWrite(0, DSI_GEN_SHORT_PKT_WRITE_P2, 0x01, 0x02);
  * }
  * \endcode
  *
  * \ingroup     DSI_Exported_Functions
  */
-FlagStatus DSI_ShortWrite(DSI_TypeDef *DSIx,
-                          uint32_t ChannelID,
+FlagStatus DSI_ShortWrite(uint32_t ChannelID,
                           uint32_t Mode,
                           uint32_t Param1,
                           uint32_t Param2);
@@ -1720,7 +1911,6 @@ FlagStatus DSI_ShortWrite(DSI_TypeDef *DSIx,
  *              FIFO to have space before each 32-bit word), then writes the
  *              packet header to GEN_HDR which triggers transmission.
  *
- * \param[in]   DSIx            : pointer to the DSI peripheral registers.
  * \param[in]   ChannelID       : virtual channel ID of the packet (2 bits).
  * \param[in]   Mode            : DSI data type (e.g. DSI_DCS_LONG_PKT_WRITE).
  * \param[in]   NbParams        : number of payload bytes (<= 199).
@@ -1738,7 +1928,7 @@ FlagStatus DSI_ShortWrite(DSI_TypeDef *DSIx,
  *     // DCS 0x2A with 4 parameter bytes: x_start = 0x0000, x_end = 0x01C5.
  *     uint8_t params[4] = {0x00, 0x00, 0x01, 0xC5};
  *
- *     if (DSI_LongWrite(DSI, 0, DSI_DCS_LONG_PKT_WRITE, sizeof(params), 0x2A, params)
+ *     if (DSI_LongWrite(0, DSI_DCS_LONG_PKT_WRITE, sizeof(params), 0x2A, params)
  *         != DSI_STATUS_OK)
  *     {
  *         // payload/command FIFO never drained
@@ -1749,8 +1939,7 @@ FlagStatus DSI_ShortWrite(DSI_TypeDef *DSIx,
  *
  * \ingroup     DSI_Exported_Functions
  */
-FlagStatus DSI_LongWrite(DSI_TypeDef *DSIx,
-                         uint32_t ChannelID,
+FlagStatus DSI_LongWrite(uint32_t ChannelID,
                          uint32_t Mode,
                          uint32_t NbParams,
                          uint32_t Param1,
@@ -1769,7 +1958,6 @@ FlagStatus DSI_LongWrite(DSI_TypeDef *DSIx,
  *              through \ref DSI_ConfigLPM and set \ref DSI_FLAG_BTA in
  *              PCKHDL_CFG.
  *
- * \param[in]   DSIx      : pointer to the DSI peripheral registers.
  * \param[in]   ChannelID : virtual channel ID of the packet (2 bits).
  * \param[in]   Mode      : DSI read data type (e.g. DSI_DCS_SHORT_PKT_READ).
  * \param[in]   Param1    : first parameter byte (the DCS command code).
@@ -1788,7 +1976,7 @@ FlagStatus DSI_LongWrite(DSI_TypeDef *DSIx,
  *     uint8_t id[3] = {0};
  *
  *     // DCS 0xDA, one parameter (0x00), three payload bytes expected.
- *     if (DSI_Read(DSI, 0, DSI_DCS_SHORT_PKT_READ, 0xDA, 0x00, id, sizeof(id))
+ *     if (DSI_Read(0, DSI_DCS_SHORT_PKT_READ, 0xDA, 0x00, id, sizeof(id))
  *         != DSI_STATUS_OK)
  *     {
  *         return;
@@ -1798,8 +1986,7 @@ FlagStatus DSI_LongWrite(DSI_TypeDef *DSIx,
  *
  * \ingroup     DSI_Exported_Functions
  */
-FlagStatus DSI_Read(DSI_TypeDef *DSIx,
-                    uint32_t ChannelID,
+FlagStatus DSI_Read(uint32_t ChannelID,
                     uint32_t Mode,
                     uint32_t Param1,
                     uint32_t Param2,
@@ -1813,8 +2000,6 @@ FlagStatus DSI_Read(DSI_TypeDef *DSIx,
  *              sign that a write really went out on the link, so this is what
  *              to wait on before reconfiguring or powering the host down.
  *
- * \param[in]   DSIx : pointer to the DSI peripheral registers.
- *
  * \return      DSI_STATUS_OK when the command FIFO is empty and idle,
  *              DSI_STATUS_ERROR otherwise.
  *
@@ -1824,7 +2009,7 @@ FlagStatus DSI_Read(DSI_TypeDef *DSIx,
  * void driver_dsi_before_mode_switch(void)
  * {
  *     // Let the last panel command reach the panel before switching modes.
- *     while (DSI_IsCmdFifoEmpty(DSI) != DSI_STATUS_OK)
+ *     while (DSI_IsCmdFifoEmpty() != DSI_STATUS_OK)
  *     {
  *     }
  * }
@@ -1832,7 +2017,7 @@ FlagStatus DSI_Read(DSI_TypeDef *DSIx,
  *
  * \ingroup     DSI_Exported_Functions
  */
-FlagStatus DSI_IsCmdFifoEmpty(DSI_TypeDef *DSIx);
+FlagStatus DSI_IsCmdFifoEmpty(void);
 
 /**
  * \brief       Power-up / start the DSI host controller.
@@ -1840,9 +2025,15 @@ FlagStatus DSI_IsCmdFifoEmpty(DSI_TypeDef *DSIx);
  *              Sets PWR_UP.shutdownz to 1 to wake the core after all
  *              configurations (init, mode, PHY) are applied.
  *
- * \param[in]   DSIx : pointer to the DSI peripheral registers.
- *
  * \return      DSI_STATUS_OK on success, DSI_STATUS_ERROR on invalid arguments.
+ *
+ * \note        The receive side needs about three DPI clock cycles after this
+ *              call before its vsync edge detector is out of reset, and the
+ *              video engine must therefore wait at least five DPI clock cycles
+ *              past power-on before enabling auto_write_start. Enabling it
+ *              earlier leaves the DPI side running while the DSI link stays
+ *              silent. See "Bee3pro Display controller SPEC", MIPI power on
+ *              restriction.
  *
  * <b>Example usage</b>
  * \code{.c}
@@ -1850,16 +2041,16 @@ FlagStatus DSI_IsCmdFifoEmpty(DSI_TypeDef *DSIx);
  * void driver_dsi_power_on(void)
  * {
  *     // Init, mode and PHY configuration must all be applied before this.
- *     DSI_Start(DSI);
+ *     DSI_Start();
  *
  *     // The panel init sequence can be sent as soon as the link is up.
- *     DSI_ShortWrite(DSI, 0, DSI_DCS_SHORT_PKT_WRITE_P0, 0x11, 0);
+ *     DSI_ShortWrite(0, DSI_DCS_SHORT_PKT_WRITE_P0, 0x11, 0);
  * }
  * \endcode
  *
  * \ingroup     DSI_Exported_Functions
  */
-FlagStatus DSI_Start(DSI_TypeDef *DSIx);
+FlagStatus DSI_Start(void);
 /** End of DSI_Exported_Functions
   * \}
   */

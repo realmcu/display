@@ -19,15 +19,14 @@
 #include "rtl_lcdc_edpi.h"
 #include "os_sched.h"
 #include "utils.h"
-#include "drv_gpio.h"
-#include "trace.h"
-#include "rtl_nvic.h"
+
+#define FPGA_ENVIRONMENT    1
 
 #define LCDC_DMA_CHANNEL_NUM              0
 #define LCDC_DMA_CHANNEL_INDEX            LCDC_DMA_Channel0
 
-#define SH8601A_EDPI_CLOCK_DIV            (8U)
-#define SH8601A_EDPI_SRC_CLK_KHZ          (80000U)
+#define SH8601A_EDPI_CLOCK_DIV            (12U)
+#define SH8601A_EDPI_SRC_CLK_KHZ          (40000U)
 #define SH8601A_LANE_BYTE_CLK_KHZ         (50000U)
 #define SH8601A_DPHY_SRC_CLK_MHZ          (40U)     /* D-PHY PLL reference (CKREF) */
 #define SH8601A_LCD_CLK_KHZ               (SH8601A_EDPI_SRC_CLK_KHZ / SH8601A_EDPI_CLOCK_DIV)
@@ -40,18 +39,17 @@
 
 __weak void DSI_IO_WriteCmd(uint32_t NbrParams, uint8_t *pParams)
 {
-    DSI_TypeDef *DSIx = DSI;
     if (NbrParams == 0)
     {
-        DSI_ShortWrite(DSIx, 0, DSI_DCS_SHORT_PKT_WRITE_P0, pParams[0], 0);
+        DSI_ShortWrite(0, DSI_DCS_SHORT_PKT_WRITE_P0, pParams[0], 0);
     }
     else if (NbrParams == 1)
     {
-        DSI_ShortWrite(DSIx, 0, DSI_DCS_SHORT_PKT_WRITE_P1, pParams[0], pParams[1]);
+        DSI_ShortWrite(0, DSI_DCS_SHORT_PKT_WRITE_P1, pParams[0], pParams[1]);
     }
     else
     {
-        DSI_LongWrite(DSIx,  0, DSI_DCS_LONG_PKT_WRITE, NbrParams, pParams[NbrParams], pParams);
+        DSI_LongWrite(0, DSI_DCS_LONG_PKT_WRITE, NbrParams, pParams[NbrParams], pParams);
     }
 }
 
@@ -64,10 +62,22 @@ uint32_t rtk_lcd_hal_get_height(void)
     return SH8601A_LCD_HEIGHT;
 }
 
+
+static void bbpro4_dma_window_set(uint32_t start, uint32_t len)
+{
+#if FPGA_ENVIRONMENT
+#define LCDC_DMA_WINDOW_START_REG       0x50703300UL
+#define LCDC_DMA_WINDOW_END_REG         0x50703304UL
+    *(volatile uint32_t *)LCDC_DMA_WINDOW_START_REG = start;
+    *(volatile uint32_t *)LCDC_DMA_WINDOW_END_REG   = start + len - 1U;
+    __asm volatile("dsb 0xF" ::: "memory");
+#endif
+}
+
 void rtk_lcd_hal_clear_screen(uint32_t ARGB_color)
 {
     uint8_t *RGB_transfer = (uint8_t *)&ARGB_color;
-    uint32_t clear_buf[64] = {0};
+    uint32_t clear_buf[64] __attribute__((aligned(8))) = {0};
 #if INPUT_PIXEL_BYTES == 4
     uint32_t rgba8888 = RGB_transfer[3] << 24 | RGB_transfer[0] << 16 | RGB_transfer[1] << 8 |
                         RGB_transfer[2];
@@ -93,18 +103,22 @@ void rtk_lcd_hal_clear_screen(uint32_t ARGB_color)
         rgb565_buf[i] = color;
     }
 #endif
-    GDMA_InitTypeDef LCDC_DMA_InitStruct = {0};
+    LCDC_DMA_InitTypeDef LCDC_DMA_InitStruct = {0};
     LCDC_DMA_StructInit(&LCDC_DMA_InitStruct);
-    LCDC_DMA_InitStruct.GDMA_ChannelNum          = LCDC_DMA_CHANNEL_NUM;
-    LCDC_DMA_InitStruct.GDMA_SourceInc           = DMA_SourceInc_Fix;
-    LCDC_DMA_InitStruct.GDMA_DestinationInc      = DMA_DestinationInc_Fix;
-    LCDC_DMA_InitStruct.GDMA_SourceDataSize      = GDMA_DataSize_Word;
-    LCDC_DMA_InitStruct.GDMA_DestinationDataSize = GDMA_DataSize_Word;
-    LCDC_DMA_InitStruct.GDMA_SourceMsize         = GDMA_Msize_1;
-    LCDC_DMA_InitStruct.GDMA_DestinationMsize    = GDMA_Msize_1;
-    LCDC_DMA_InitStruct.GDMA_SourceAddr          = (uint32_t)clear_buf;
-    LCDC_DMA_InitStruct.GDMA_Multi_Block_En     = 0;
+    LCDC_DMA_InitStruct.LCDC_DMA_ChannelNum          = LCDC_DMA_CHANNEL_NUM;
+    LCDC_DMA_InitStruct.LCDC_DMA_SourceInc           = LCDC_DMA_SourceInc_Fix;
+    LCDC_DMA_InitStruct.LCDC_DMA_DestinationInc      = LCDC_DMA_DestinationInc_Fix;
+    LCDC_DMA_InitStruct.LCDC_DMA_SourceDataSize      = LCDC_DMA_DataSize_Dword;
+    LCDC_DMA_InitStruct.LCDC_DMA_DestinationDataSize = LCDC_DMA_DataSize_Dword;
+    LCDC_DMA_InitStruct.LCDC_DMA_SourceMsize         = LCDC_DMA_Msize_16;
+    LCDC_DMA_InitStruct.LCDC_DMA_DestinationMsize    = LCDC_DMA_Msize_32;
+    LCDC_DMA_InitStruct.LCDC_DMA_SourceAddr          = (uint32_t)clear_buf;
+    LCDC_DMA_InitStruct.LCDC_DMA_Multi_Block_En     = 0;
     LCDC_DMA_Init(LCDC_DMA_CHANNEL_INDEX, &LCDC_DMA_InitStruct);
+
+    bbpro4_dma_window_set((uint32_t)clear_buf, sizeof(clear_buf));
+
+    LCDC_DMA_Channel0->LCDC_DMA_DARx = 0x0;
 
     LCDC_ClearDmaFifo();
     LCDC_ClearTxPixelCnt();
@@ -124,7 +138,7 @@ void rtk_lcd_hal_clear_screen(uint32_t ARGB_color)
     while ((LCDC_HANDLER->DMA_FIFO_CTRL & LCDC_DMA_ENABLE) != RESET);//wait dma finish
 
 
-    OPERATE_CTR_t handler_reg_0x14;
+    LCDC_HANDLER_OPERATE_CTR_t handler_reg_0x14;
     do
     {
         handler_reg_0x14.d32 = LCDC_HANDLER->OPERATE_CTR;
@@ -134,11 +148,58 @@ void rtk_lcd_hal_clear_screen(uint32_t ARGB_color)
     LCDC_Cmd(DISABLE);
     LCDC_ClearDmaFifo();
     LCDC_ClearTxPixelCnt();
-    LCDC_AutoWriteCmd(DISABLE);
+}
+
+void rtk_lcd_hal_clear_screen_by_const(uint32_t ARGB_color)
+{
+    uint8_t *RGB_transfer = (uint8_t *)&ARGB_color;
+    uint32_t pixel = 0;
+#if INPUT_PIXEL_BYTES == 4 || INPUT_PIXEL_BYTES == 3
+    uint8_t *rgb888_buf = (uint8_t *)&pixel;
+    rgb888_buf[0] = RGB_transfer[0];
+    rgb888_buf[1] = RGB_transfer[1];
+    rgb888_buf[2] = RGB_transfer[2];
+#elif INPUT_PIXEL_BYTES == 2
+    uint16_t color = 0;
+    color = (((RGB_transfer[0] & 0xF8) << 8) | ((RGB_transfer[1] & 0xFC) << 3) | ((
+            RGB_transfer[2] & 0xF8) >> 3));
+    pixel = color;
+#endif
+    LCDC_HANDLER_PIXEL_SOURCE_CTRL_TypeDef lcdc_reg_0x70 = {.d32 = LCDC_HANDLER->PIXEL_SOURCE_CTRL};
+    lcdc_reg_0x70.b.pixel_source = 1; // 1: const pixel source, 0: dma pixel source
+    lcdc_reg_0x70.b.const_pixel = pixel;
+    LCDC_HANDLER->PIXEL_SOURCE_CTRL = lcdc_reg_0x70.d32;
+
+    LCDC_DMA_Channel0->LCDC_DMA_DARx = 0x0;
+
+    LCDC_ClearDmaFifo();
+    LCDC_ClearTxPixelCnt();
+
+    LCDC_SwitchMode(LCDC_AUTO_MODE);
+    LCDC_SwitchDirect(LCDC_TX_MODE);
+
+    LCDC_SetTxPixelLen(rtk_lcd_hal_get_height() * rtk_lcd_hal_get_width());
+
+    LCDC_Cmd(ENABLE);
+
+    LCDC_DMAChannelCmd(LCDC_DMA_CHANNEL_NUM, ENABLE);
+    LCDC_DmaCmd(ENABLE);
+    LCDC_AutoWriteCmd(ENABLE);
+
+    LCDC_HANDLER_OPERATE_CTR_t handler_reg_0x14;
+    do
+    {
+        handler_reg_0x14.d32 = LCDC_HANDLER->OPERATE_CTR;
+    }
+    while (handler_reg_0x14.b.auto_write_start != RESET);
+    LCDC_Cmd(DISABLE);
+    LCDC_ClearDmaFifo();
+    LCDC_ClearTxPixelCnt();
 }
 
 static void driver_ic_init(void)
 {
+#if !FPGA_ENVIRONMENT
     Pad_Config(P17_7, PAD_PINMUX_MODE, PAD_IS_PWRON, PAD_PULL_UP, PAD_OUT_DISABLE, PAD_OUT_HIGH);
     Pad_Dedicated_Config(P17_7, ENABLE);
     LCDC_LCD_SET_RST(false);
@@ -149,6 +210,7 @@ static void driver_ic_init(void)
     platform_delay_ms(50);
     Pad_Config(P17_7, PAD_SW_MODE, PAD_IS_PWRON, PAD_PULL_UP, PAD_OUT_DISABLE, PAD_OUT_HIGH);
     Pad_Dedicated_Config(P17_7, DISABLE);
+#endif
 
     uint8_t pass_word_0[] = {0x5a, 0x5a, 0xC0};
     DSI_IO_WriteCmd(2, (uint8_t *)pass_word_0);
@@ -216,21 +278,22 @@ void sh8601a_video_mode_init(void)
     /* No leftover init packet may collide with the pixel stream. */
     if (!sh8601a_wait_cmd_fifo_empty(SH8601A_DSI_CMD_DONE_TIMEOUT_MS))
     {
-        DBG_DIRECT("SH8601A: cmd fifo not empty, status 0x%08x\n", DSI->CMD_PKT_STATUS);
+        // DBG_DIRECT("SH8601A: cmd fifo not empty, status 0x%08x\n", DSI->CMD_PKT_STATUS);
     }
 
     /* MODE_CFG may only change while the host is held in reset. The eDPI side
        was already configured for video mode by EDPI_Init and stays idle until
        LCDC_Cmd, so only this register has to change. */
-    DSI_DeInit(DSI);
+    DSI_DeInit();
     DSI_MODE_CFG_TypeDef mode_cfg = {.d32 = DSI->MODE_CFG};
     mode_cfg.b.cmd_video_mode = DSI_MODE_VIDEO;
     DSI->MODE_CFG = mode_cfg.d32;
-    DSI_Start(DSI);
+    DSI_Start();
 }
 
 void rtk_lcd_hal_init(void)
 {
+#if !FPGA_ENVIRONMENT
     RCC_PeriphClockCmd(APBPeriph_DISP, APBPeriph_DISP_CLOCK_CLOCK, ENABLE);
     RCC_PeriphClockCmd(APBPeriph_MIPI_HOST, APBPeriph_MIPI_HOST_CLOCK, ENABLE);
 
@@ -240,24 +303,20 @@ void rtk_lcd_hal_init(void)
     drv_pin_write(P13_7, 0); //im0
     drv_pin_mode(P13_6, PIN_MODE_OUTPUT);
     drv_pin_write(P13_6, 1); //im1
+#endif
 
     LCDC_InitTypeDef lcdc_init = {0};
     lcdc_init.LCDC_Interface = LCDC_IF_eDPI;
-    lcdc_init.LCDC_PixelInputFormat = LCDC_INPUT_RGB888;
+    lcdc_init.LCDC_PixelInputFormat = LCDC_INPUT_ARGB8888;
     lcdc_init.LCDC_PixelOutputFormat = LCDC_OUTPUT_RGB888;
     lcdc_init.LCDC_PixelBitSwap = LCDC_SWAP_BYPASS; //lcdc_handler_cfg->LCDC_TeEn = DISABLE;
 
     // lcdc_init.LCDC_InfiniteModeEn = ENABLE;
-    lcdc_init.LCDC_DmaThreshold = 64;    // MSize + threshold should be no larger than 128
+    lcdc_init.LCDC_DmaThreshold = 8;    // MSize + threshold should be no larger than 128
     LCDC_Init(&lcdc_init);
 
-    // LCDC_MaskINTConfig(LCDC_INT_MASK_TX_AUTO_DONE, DISABLE);
-    // LCDC_ClearINTPendingBit(LCDC_CLR_TX_AUTO_DONE);
-    NVIC_InitTypeDef NVIC_InitStruct;
-    NVIC_InitStruct.NVIC_IRQChannel = Display_IRQn;
-    NVIC_InitStruct.NVIC_IRQChannelPriority = 3;
-    NVIC_InitStruct.NVIC_IRQChannelCmd = ENABLE;
-    NVIC_Init(&NVIC_InitStruct);
+    LCDC_MaskINTConfig(LCDC_INT_MASK_TX_AUTO_DONE, DISABLE);
+    LCDC_ClearINTPendingBit(LCDC_CLR_TX_AUTO_DONE);
 
     LCDC_eDPICfgTypeDef eDPICfg = {0};//836 * 550, 42FPS == 19311600
     eDPICfg.eDPI_ClockDiv = SH8601A_EDPI_CLOCK_DIV;
@@ -286,10 +345,10 @@ void rtk_lcd_hal_init(void)
     eDPICfg.eDPI_TearReq = 0;
     eDPICfg.eDPI_Halt = 0;
     eDPICfg.eDPI_CmdMaxLatency = 0x39d23;//todo
-    eDPICfg.eDPI_LineBufferPixelThreshold = SH8601A_LCD_WIDTH;//eDPICfg.eDPI_TotalWidth / 2;
+    eDPICfg.eDPI_LineBufferPixelThreshold = eDPICfg.eDPI_TotalWidth / 2;
     EDPI_Init(&eDPICfg);
 
-    DSI_DeInit(DSI);
+    DSI_DeInit();
 
     const DSI_ConfigTypeDef dsi_cfg =
     {
@@ -302,7 +361,7 @@ void rtk_lcd_hal_init(void)
         .eDPICommandSize     = DSI_EDPI_DEFAULT_CMD_SIZE,
     };
 
-    DSI_Init(DSI, &dsi_cfg);
+    DSI_Init(&dsi_cfg);
     /* DCS long writes such as 0x2A/0x2B also go out in LP, as DSI_Init left
        every packet type there. */
 
@@ -329,35 +388,36 @@ void rtk_lcd_hal_init(void)
             .NullPacketSize     = 0,
         };
 
-        if (DSI_ConfigVideoMode(DSI, &vid_cfg) != DSI_STATUS_OK)
+        if (DSI_ConfigVideoMode(&vid_cfg) != DSI_STATUS_OK)
         {
-            DBG_DIRECT("SH8601A: video timing rejected\n");
+            // DBG_DIRECT("SH8601A: video timing rejected\n");
         }
 
-        DSI_ConfigVPG(DSI, SH8601A_DSI_VPG_ENABLE,
+        DSI_ConfigVPG(SH8601A_DSI_VPG_ENABLE,
                       VIDEO_VPG_MODE_V_AND_H, VIDEO_VPG_ORIENTATION_H);
     }
 
     /* CKREF = 40MHz, HS bit clock = 8 x lane byte clock = 400MHz */
-    DPHY_Init(SH8601A_DSI_LANES,
-              SH8601A_DPHY_SRC_CLK_MHZ,
-              (SH8601A_LANE_BYTE_CLK_KHZ * 8U) / 1000U);
+    // DPHY_Init(SH8601A_DSI_LANES,
+    //           SH8601A_DPHY_SRC_CLK_MHZ,
+    //           (SH8601A_LANE_BYTE_CLK_KHZ * 8U) / 1000U);
 
     /* Wait for PLL lock and all lanes in stop state (LP-11) before any command. */
-    if (DSI_ConfigPhyPins(DSI) != DSI_STATUS_OK)
+    if (DSI_ConfigPhyPins() != DSI_STATUS_OK)
     {
-        DBG_DIRECT("SH8601A: dphy not in stop state, status 0x%08x\n", DSI->PHY_STATUS);
+        // DBG_DIRECT("SH8601A: dphy not in stop state, status 0x%08x\n", DSI->PHY_STATUS);
     }
 
-    DSI_Start(DSI);
+    DSI_Start();
 
     /* Stage 1: command mode, the whole init table in LP. */
-    driver_ic_init();
+    driver_ic_init();   /* TEMP: panel init, needed for the VPG display test */
 
     /* Stage 2: switch the host to video mode, then start the pixel stream. */
     sh8601a_video_mode_init();
     platform_delay_ms(5);
-    rtk_lcd_hal_clear_screen(0xFFFF0000);
+
+    rtk_lcd_hal_clear_screen_by_const(0xFFFF0000);
 }
 
 uint32_t rtk_lcd_hal_power_on(void)
@@ -467,8 +527,8 @@ void Display_Handler(void)
     {
         LCDC_ClearINTPendingBit(LCDC_CLR_TX_AUTO_DONE);
 
-        DBG_DIRECT("SH8601A[2] INT_ST0 0x%x INT_ST1 0x%x VID_PKT_STATUS 0x%08x\n",
-                   DSI->INT_ST0, DSI->INT_ST1, DSI->VID_PKT_STATUS);
+        // DBG_DIRECT("SH8601A[2] INT_ST0 0x%x INT_ST1 0x%x VID_PKT_STATUS 0x%08x\n",
+        //            DSI->INT_ST0, DSI->INT_ST1, DSI->VID_PKT_STATUS);
     }
 }
 

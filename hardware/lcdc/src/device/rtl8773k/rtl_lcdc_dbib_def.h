@@ -7,7 +7,7 @@
 #ifndef RTL_DBIB_DEF_H
 #define RTL_DBIB_DEF_H
 
-#include "rtl876x.h"
+#include "rtl_rcc.h"
 
 #ifdef  __cplusplus
 extern "C" {

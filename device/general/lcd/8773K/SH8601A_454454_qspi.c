@@ -4,13 +4,12 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 #include "board.h"
-#include "SH8601A_454454_qspi.h"
 #include "rtl_lcdc_dbic.h"
 #include "utils.h"
-#include "trace.h"
 #include "os_sched.h"
 #include "rtl_pinmux.h"
-#include "drv_gpio.h"
+#include "rtl_rcc.h"
+#include "SH8601A_454454_qspi.h"
 
 #define LCDC_DMA_CHANNEL_NUM              0
 #define LCDC_DMA_CHANNEL_INDEX            LCDC_DMA_Channel0
@@ -22,6 +21,8 @@
 
 #define BIT_TXSIM               (0x00000001 << 9)
 #define BIT_SEQ_EN              (0x00000001 << 3)
+
+#define FPGA_ENVIRONMENT    1
 
 
 static T_LCDC_TE_TYPE use_TE = LCDC_TE_TYPE_HW_TE;
@@ -448,6 +449,7 @@ uint32_t rtk_lcd_hal_dlps_restore(void)
 
 static void sh8601a_pad_config(void)
 {
+#if !FPGA_ENVIRONMENT
     Pad_Config(P16_6, PAD_PINMUX_MODE, PAD_IS_PWRON, PAD_PULL_UP, PAD_OUT_DISABLE, PAD_OUT_HIGH);
     Pad_Config(P16_7, PAD_PINMUX_MODE, PAD_IS_PWRON, PAD_PULL_UP, PAD_OUT_DISABLE, PAD_OUT_HIGH);
     Pad_Config(P17_0, PAD_PINMUX_MODE, PAD_IS_PWRON, PAD_PULL_UP, PAD_OUT_DISABLE, PAD_OUT_HIGH);
@@ -474,7 +476,7 @@ static void sh8601a_pad_config(void)
     drv_pin_write(P13_7, 0); //im0
     drv_pin_mode(P13_6, PIN_MODE_OUTPUT);
     drv_pin_write(P13_6, 1); //im1
-
+#endif
 }
 
 static void driver_ic_init(void)
@@ -509,8 +511,10 @@ void rtk_lcd_hal_clear_screen(uint32_t ARGB_color);
 
 void rtk_lcd_hal_init(void)
 {
+#if !FPGA_ENVIRONMENT
     RCC_PeriphClockCmd(APBPeriph_DISP, APBPeriph_DISP_CLOCK_CLOCK, ENABLE);
     RCC_PeriphClockCmd(APBPeriph_MIPI_HOST, APBPeriph_MIPI_HOST_CLOCK, ENABLE);
+#endif
     //sh8601a_pad_config();
     LCDC_InitTypeDef lcdc_init = {0};
     lcdc_init.LCDC_Interface = LCDC_IF_DBIC;

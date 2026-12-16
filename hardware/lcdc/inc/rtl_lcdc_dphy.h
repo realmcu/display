@@ -18,6 +18,7 @@ extern "C" {
  *                        Header Files
  *============================================================================*/
 #include "utils/rtl_utils.h"
+#include "address_map.h"
 
 
 /*============================================================================*
@@ -61,8 +62,7 @@ typedef struct
 } DPHY_TypeDef;
 
 
-#define LCDC_DMA_CHANNEL_REG_BASE           (DISPLAY_CTRL_REG_BASE + 0)
-#define MIPI_DPHY_REG_BASE              (MIPI_REG_BASE + 0x400)     // 0x4060_2400
+#define MIPI_DPHY_REG_BASE              (MIPI_BASE + 0x400)     // 0x4060_2400
 #define DPHY                            ((DPHY_TypeDef *) MIPI_DPHY_REG_BASE)
 
 /*=========================================================*/

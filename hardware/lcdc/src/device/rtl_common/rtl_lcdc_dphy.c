@@ -71,10 +71,12 @@ void DPHY_Init(uint32_t lane_number, uint32_t src_clk_mhz, uint32_t dphy_clk_mhz
 #undef DPHY_CYCLES
 
     /* hold the host side of the D-PHY in reset while the analog part is configured */
-    DSI->PHY_RSTZ = (0 << DSI_PHY_FORCEPLL_POS
-                     | 0 << DSI_PHY_ENABLECLK_POS
-                     | 0 << DSI_PHY_RSTZ_POS
-                     | 1 << DSI_PHY_SHUTDOWNZ_POS);
+    DSI_PHY_RSTZ_TypeDef phy_rstz = {.d32 = 0};
+    phy_rstz.b.phy_forcepll  = 0;
+    phy_rstz.b.phy_enableclk = 0;
+    phy_rstz.b.phy_rstz      = 0;
+    phy_rstz.b.phy_shutdownz = 1;
+    DSI->PHY_RSTZ = phy_rstz.d32;
 
     /*Set D-PHY bit clock*/
     /*F_VCO = CKREF x (NCODE + 3 + FCODE/2048); SSC is off, so FCODE stays 0 */

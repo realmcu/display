@@ -7,13 +7,14 @@
 #ifndef RTL_Handler_DEF_H
 #define RTL_Handler_DEF_H
 
-#include "rtl876x.h"
+#include "rtl_rcc.h"
+#include "address_map.h"
 
 #ifdef  __cplusplus
 extern "C" {
 #endif /* __cplusplus */
 
-#define DISPLAY_CTRL_REG_BASE   DISPLAY_CTRL_BASE
+#define DISPLAY_CTRL_REG_BASE   DISPLAY_CONTROLLER_CFG_BASE
 
 /*============================================================================*
  *                         LCDC HANDLER Registers Memory Map

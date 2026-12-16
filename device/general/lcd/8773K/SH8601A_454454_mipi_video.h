@@ -56,7 +56,7 @@ extern "C" {
 #define  SH8601A_LCD_VFP      (8U)
 
 
-#define INPUT_PIXEL_BYTES                   3
+#define INPUT_PIXEL_BYTES                   4
 #define OUTPUT_PIXEL_BYTES                  3
 
 
