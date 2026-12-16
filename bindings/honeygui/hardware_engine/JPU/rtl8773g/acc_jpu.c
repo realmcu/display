@@ -183,6 +183,7 @@ void *hw_jpeg_compress(void *input, int w, int h, int bpp,
 
     JPU_ENC_PARAM enc_param;
     uint8_t *jpg_data = NULL;
+    uint32_t jpg_size = 0;
     uint32_t out_w = 0;
     uint32_t out_h = 0;
     JPU_ERROR err;
@@ -199,11 +200,15 @@ void *hw_jpeg_compress(void *input, int w, int h, int bpp,
     enc_param.rgbType = rgb_type;
     enc_param.jpg_buff_sz = buf_len ? buf_len : enc_param.size * 1.2f;
 
-    err = hal_jpu_encode(&enc_param, &jpg_data, out_len, &out_w, &out_h);
+    err = hal_jpu_encode(&enc_param, &jpg_data, &jpg_size, &out_w, &out_h);
     if (err != JPU_SUCCESS)
     {
         DBG_DIRECT("enc jpeg file failed, err: %d", err);
         jpg_data = NULL;
+    }
+    else
+    {
+        *out_len = (int)jpg_size;
     }
 
     return (void *)jpg_data;
