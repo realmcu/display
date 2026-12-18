@@ -86,9 +86,11 @@ typedef enum
  * A REQUEST in \ref vcdj_dec_param_t / \ref vcdj_pp_config_t, the format ACTUALLY
  * produced in \ref vcdj_picture_t. Always read it back from the picture; the two
  * differ in these cases:
- *  - colour PNG with a YUV request: BGR888, or ABGR8888 when the PNG has alpha
- *    or a tRNS chunk; packed 4:2:2 cannot be rewritten this way and is rejected;
- *  - greyscale PNG, or greyscale JPEG with a YUV request: luma only.
+ *  - colour PNG with a non-RGB request: BGR888, or ABGR8888 when the PNG has
+ *    alpha or a tRNS chunk; a packed 4:2:2 request is rejected;
+ *  - greyscale PNG: MONOCHROME for any request; a greyscale PNG with alpha or
+ *    tRNS gives YUV400_ALPHA unless MONOCHROME is explicitly requested;
+ *  - greyscale JPEG with a YUV request: luma only.
  *
  * RGB names give the channels from the most to the least significant bits of
  * one pixel word, stored little endian, so memory order is reversed: RGB888 is
@@ -97,7 +99,7 @@ typedef enum
  * Only the formats the current hardware build can produce are listed: it has
  * no planar output and no 10/16-bit container. YUV400_ALPHA needs a PNG
  * (otherwise \ref VCDJ_ERR_UNSUPPORTED), and 4:2:2 output (semi-planar or
- * packed) needs a 4:2:2 source. YVU means Cr before Cb.
+ * packed) cannot be produced from a 4:2:0 source. YVU means Cr before Cb.
  */
 typedef enum
 {
@@ -261,12 +263,12 @@ typedef struct
                                         transparency is not reported here */
 
     /* --- JPEG only -------------------------------------------------------- */
-    uint8_t  jpeg_progressive;     /**< 1 when the JPEG uses progressive coding */
+    uint8_t  jpeg_progressive;     /**< Always 0 here; progressive JPEG returns \ref VCDJ_ERR_UNSUPPORTED */
     uint8_t  jpeg_has_thumbnail;   /**< 1 when a JPEG-coded thumbnail (JFXX or EXIF) is present */
     vcdj_chroma_t jpeg_chroma;     /**< Chroma sub-sampling */
 
     /* --- PNG only --------------------------------------------------------- */
-    uint8_t  png_interlaced;       /**< 1 when the PNG uses Adam7 interlacing */
+    uint8_t  png_interlaced;       /**< Always 0 here; Adam7 PNG returns \ref VCDJ_ERR_STREAM */
 } vcdj_image_info_t;
 
 /**
